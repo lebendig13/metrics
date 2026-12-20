@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
 
+	"github.com/lebendig13/metrics/internal/audit"
 	"github.com/lebendig13/metrics/internal/config"
 	"github.com/lebendig13/metrics/internal/hash"
 	"github.com/lebendig13/metrics/internal/logger"
@@ -40,13 +42,40 @@ const (
 type Server struct {
 	storage repository.Storage
 	config  *config.ServerConfig
+	auditor *audit.Notifier
 }
 
-func NewServer(stg repository.Storage, cnf *config.ServerConfig) *Server {
+const auditSendTimeout = 5 * time.Second
+
+func NewServer(stg repository.Storage, cnf *config.ServerConfig, auditor *audit.Notifier) *Server {
 	return &Server{
 		storage: stg,
 		config:  cnf,
+		auditor: auditor,
 	}
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (s *Server) auditMetrics(r *http.Request, names []string) {
+	if s.auditor == nil || !s.auditor.Enabled() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), auditSendTimeout)
+	defer cancel()
+
+	s.auditor.Notify(ctx, audit.Event{
+		TS:        time.Now().Unix(),
+		Metrics:   names,
+		IPAddress: clientIP(r),
+	})
 }
 
 func MetricsRouter(server *Server) chi.Router {
@@ -196,11 +225,13 @@ func (s *Server) UpdateMetricsBatchHandler(res http.ResponseWriter, req *http.Re
 		return
 	}
 
+	metricNames := make([]string, 0, len(reqmetrics))
 	for _, reqm := range reqmetrics {
 		if reqm.MType != models.Counter && reqm.MType != models.Gauge {
 			res.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		metricNames = append(metricNames, reqm.ID)
 	}
 
 	err = s.storage.UpdateMetricsBatch(req.Context(), reqmetrics)
@@ -209,6 +240,8 @@ func (s *Server) UpdateMetricsBatchHandler(res http.ResponseWriter, req *http.Re
 		res.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+
+	s.auditMetrics(req, metricNames)
 
 	res.Header().Set("Content-Type", "application/json")
 
@@ -248,6 +281,7 @@ func (s *Server) UpdateMetricJSONHandler(res http.ResponseWriter, req *http.Requ
 	}
 
 	s.SaveMetricsIfNecessary(req.Context())
+	s.auditMetrics(req, []string{reqm.ID})
 
 	res.Header().Set("Content-Type", "application/json")
 	responseBytes, err := json.Marshal(&reqm)
@@ -313,6 +347,7 @@ func (s *Server) UpdateMetricHandler(res http.ResponseWriter, req *http.Request)
 		return
 	}
 	s.SaveMetricsIfNecessary(req.Context())
+	s.auditMetrics(req, []string{mName})
 
 	res.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	res.WriteHeader(http.StatusOK)

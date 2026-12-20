@@ -2,15 +2,19 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
+	"github.com/lebendig13/metrics/internal/audit"
 	"github.com/lebendig13/metrics/internal/config"
 	"github.com/lebendig13/metrics/internal/logger"
 	"github.com/lebendig13/metrics/internal/mocks"
@@ -36,7 +40,7 @@ func TestUpdateMetricHandler(t *testing.T) {
 
 	memStorage, err := repository.NewMemStorage(ctx, &configP)
 	require.NoError(t, err)
-	server := NewServer(memStorage, &config.ServerConfig{})
+	server := NewServer(memStorage, &config.ServerConfig{}, nil)
 	router := MetricsRouter(server)
 	testServer := httptest.NewServer(router)
 	defer testServer.Close()
@@ -160,7 +164,7 @@ func TestGetMetricHandler(t *testing.T) {
 	vvalue := 0.1
 	memStorage.InsertOrUpdate(ctx, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &dvalue})
 	memStorage.InsertOrUpdate(ctx, models.Metrics{ID: "Alloc", MType: models.Gauge, Value: &vvalue})
-	server := NewServer(memStorage, &config.ServerConfig{})
+	server := NewServer(memStorage, &config.ServerConfig{}, nil)
 	ts := httptest.NewServer(MetricsRouter(server))
 	defer ts.Close()
 
@@ -240,7 +244,7 @@ func TestGetAllMetricsHandler(t *testing.T) {
 	vvalue := 0.1
 	memStorage.InsertOrUpdate(ctx, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &dvalue})
 	memStorage.InsertOrUpdate(ctx, models.Metrics{ID: "Alloc", MType: models.Gauge, Value: &vvalue})
-	server := NewServer(memStorage, &configP)
+	server := NewServer(memStorage, &configP, nil)
 	ts := httptest.NewServer(MetricsRouter(server))
 	defer ts.Close()
 
@@ -278,7 +282,7 @@ func TestUpdateMetricJSONHandler(t *testing.T) {
 
 	memStorage, err := repository.NewMemStorage(ctx, &configP)
 	require.NoError(t, err)
-	server := NewServer(memStorage, &configP)
+	server := NewServer(memStorage, &configP, nil)
 	router := MetricsRouter(server)
 	testServer := httptest.NewServer(router)
 	defer testServer.Close()
@@ -395,7 +399,7 @@ func TestValueJSONHandler(t *testing.T) {
 	vvalue := 0.1
 	memStorage.InsertOrUpdate(ctx, models.Metrics{ID: "PollCount", MType: models.Counter, Delta: &dvalue})
 	memStorage.InsertOrUpdate(ctx, models.Metrics{ID: "Alloc", MType: models.Gauge, Value: &vvalue})
-	server := NewServer(memStorage, &configP)
+	server := NewServer(memStorage, &configP, nil)
 	ts := httptest.NewServer(MetricsRouter(server))
 	defer ts.Close()
 
@@ -518,7 +522,7 @@ func TestPingDB(t *testing.T) {
 			DatabaseDSN: "dsn",
 		}
 
-		server := NewServer(mockStorage, &configP)
+		server := NewServer(mockStorage, &configP, nil)
 		ts := httptest.NewServer(MetricsRouter(server))
 		defer ts.Close()
 
@@ -532,4 +536,113 @@ func TestPingDB(t *testing.T) {
 
 		defer resp.Body.Close()
 	}
+}
+
+func TestAuditOnUpdateMetric(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	auditFile := filepath.Join(dir, "audit.txt")
+
+	type received struct {
+		method      string
+		contentType string
+		body        []byte
+	}
+	gotCh := make(chan received, 1)
+	auditServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		gotCh <- received{
+			method:      r.Method,
+			contentType: r.Header.Get("Content-Type"),
+			body:        body,
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer auditServer.Close()
+
+	auditor := audit.NewNotifier()
+	auditor.Subscribe(audit.NewFileListener(auditFile))
+	auditor.Subscribe(audit.NewHTTPListener(auditServer.URL))
+
+	memStorage, err := repository.NewMemStorage(ctx, &config.ServerConfig{})
+	require.NoError(t, err)
+	server := NewServer(memStorage, &config.ServerConfig{}, auditor)
+
+	request := httptest.NewRequest(http.MethodPost, "/update/counter/PollCount/1", nil)
+	w := httptest.NewRecorder()
+	MetricsRouter(server).ServeHTTP(w, request)
+	require.Equal(t, http.StatusOK, w.Result().StatusCode)
+
+	// файл-приёмник
+	data, err := os.ReadFile(auditFile)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	require.Len(t, lines, 1)
+
+	var fileEvent audit.Event
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &fileEvent))
+	assert.Greater(t, fileEvent.TS, int64(0))
+	assert.Equal(t, []string{"PollCount"}, fileEvent.Metrics)
+	assert.Equal(t, "192.0.2.1", fileEvent.IPAddress)
+
+	// url-приёмник
+	select {
+	case got := <-gotCh:
+		assert.Equal(t, http.MethodPost, got.method)
+		assert.Equal(t, "application/json", got.contentType)
+
+		var urlEvent audit.Event
+		require.NoError(t, json.Unmarshal(got.body, &urlEvent))
+		assert.Equal(t, []string{"PollCount"}, urlEvent.Metrics)
+		assert.Equal(t, "192.0.2.1", urlEvent.IPAddress)
+		assert.Equal(t, fileEvent.TS, urlEvent.TS)
+	case <-time.After(2 * time.Second):
+		t.Fatal("audit url receiver got no request")
+	}
+}
+
+func TestAuditOnBatch(t *testing.T) {
+	ctx := context.Background()
+	auditFile := filepath.Join(t.TempDir(), "audit.txt")
+
+	auditor := audit.NewNotifier()
+	auditor.Subscribe(audit.NewFileListener(auditFile))
+
+	memStorage, err := repository.NewMemStorage(ctx, &config.ServerConfig{})
+	require.NoError(t, err)
+	server := NewServer(memStorage, &config.ServerConfig{}, auditor)
+
+	body := `[{"id":"Alloc","type":"gauge","value":1.5},{"id":"PollCount","type":"counter","delta":3}]`
+	request := httptest.NewRequest(http.MethodPost, "/updates/", strings.NewReader(body))
+	w := httptest.NewRecorder()
+	MetricsRouter(server).ServeHTTP(w, request)
+	require.Equal(t, http.StatusOK, w.Result().StatusCode)
+
+	data, err := os.ReadFile(auditFile)
+	require.NoError(t, err)
+
+	var event audit.Event
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(string(data))), &event))
+	assert.Greater(t, event.TS, int64(0))
+	assert.ElementsMatch(t, []string{"Alloc", "PollCount"}, event.Metrics)
+	assert.Equal(t, "192.0.2.1", event.IPAddress)
+}
+
+func TestAuditDisabled(t *testing.T) {
+	ctx := context.Background()
+
+	auditFile := filepath.Join(t.TempDir(), "audit.txt")
+
+	memStorage, err := repository.NewMemStorage(ctx, &config.ServerConfig{})
+	require.NoError(t, err)
+	server := NewServer(memStorage, &config.ServerConfig{}, nil)
+
+	request := httptest.NewRequest(http.MethodPost, "/update/counter/PollCount/1", nil)
+	w := httptest.NewRecorder()
+	MetricsRouter(server).ServeHTTP(w, request)
+	require.Equal(t, http.StatusOK, w.Result().StatusCode)
+
+	_, err = os.Stat(auditFile)
+	assert.True(t, os.IsNotExist(err), "audit file must not be created when audit is disabled")
 }
