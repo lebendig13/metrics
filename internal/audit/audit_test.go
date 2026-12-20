@@ -24,8 +24,8 @@ func TestFileListener_Notify(t *testing.T) {
 
 	listener := NewFileListener(path)
 
-	first := Event{Ts: 1, Metrics: []string{"Alloc", "Frees"}, IPAddress: "192.168.0.42"}
-	second := Event{Ts: 2, Metrics: []string{"PollCount"}, IPAddress: "10.0.0.1"}
+	first := Event{TS: 1, Metrics: []string{"Alloc", "Frees"}, IPAddress: "192.168.0.42"}
+	second := Event{TS: 2, Metrics: []string{"PollCount"}, IPAddress: "10.0.0.1"}
 
 	require.NoError(t, listener.Notify(context.Background(), first))
 	require.NoError(t, listener.Notify(context.Background(), second))
@@ -67,7 +67,7 @@ func TestFileListener_Notify_Concurrent(t *testing.T) {
 	for i := 0; i < goroutines; i++ {
 		go func() {
 			defer wg.Done()
-			assert.NoError(t, listener.Notify(context.Background(), Event{Ts: 1, Metrics: []string{"Alloc"}}))
+			assert.NoError(t, listener.Notify(context.Background(), Event{TS: 1, Metrics: []string{"Alloc"}}))
 		}()
 	}
 	wg.Wait()
@@ -103,7 +103,7 @@ func TestHTTPListener_Notify(t *testing.T) {
 	defer ts.Close()
 
 	listener := NewHTTPListener(ts.URL)
-	event := Event{Ts: 12345678, Metrics: []string{"Alloc", "Frees"}, IPAddress: "192.168.0.42"}
+	event := Event{TS: 12345678, Metrics: []string{"Alloc", "Frees"}, IPAddress: "192.168.0.42"}
 
 	require.NoError(t, listener.Notify(context.Background(), event))
 
@@ -122,13 +122,13 @@ func TestHTTPListener_Notify_ErrorStatus(t *testing.T) {
 	defer ts.Close()
 
 	listener := NewHTTPListener(ts.URL)
-	err := listener.Notify(context.Background(), Event{Ts: 1})
+	err := listener.Notify(context.Background(), Event{TS: 1})
 	assert.Error(t, err)
 }
 
 func TestHTTPListener_Notify_BadURL(t *testing.T) {
 	listener := NewHTTPListener("http://127.0.0.1:0/audit")
-	err := listener.Notify(context.Background(), Event{Ts: 1})
+	err := listener.Notify(context.Background(), Event{TS: 1})
 	assert.Error(t, err)
 }
 
@@ -159,7 +159,7 @@ func TestNotifier_Notify_MultipleListeners(t *testing.T) {
 	notifier.Subscribe(failing)
 	notifier.Subscribe(ok)
 
-	event := Event{Ts: 1, Metrics: []string{"Alloc"}, IPAddress: "127.0.0.1"}
+	event := Event{TS: 1, Metrics: []string{"Alloc"}, IPAddress: "127.0.0.1"}
 	notifier.Notify(context.Background(), event)
 
 	assert.Equal(t, []Event{event}, failing.got())
@@ -169,7 +169,7 @@ func TestNotifier_Notify_MultipleListeners(t *testing.T) {
 func TestNotifier_Enabled(t *testing.T) {
 	var nilNotifier *Notifier
 	assert.False(t, nilNotifier.Enabled())
-	nilNotifier.Notify(context.Background(), Event{Ts: 1}) // не должно паниковать
+	nilNotifier.Notify(context.Background(), Event{TS: 1}) // не должно паниковать
 
 	notifier := NewNotifier()
 	assert.False(t, notifier.Enabled())

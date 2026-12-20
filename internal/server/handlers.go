@@ -72,7 +72,7 @@ func (s *Server) auditMetrics(r *http.Request, names []string) {
 	defer cancel()
 
 	s.auditor.Notify(ctx, audit.Event{
-		Ts:        time.Now().Unix(),
+		TS:        time.Now().Unix(),
 		Metrics:   names,
 		IPAddress: clientIP(r),
 	})

@@ -582,7 +582,7 @@ func TestAuditOnUpdateMetric(t *testing.T) {
 
 	var fileEvent audit.Event
 	require.NoError(t, json.Unmarshal([]byte(lines[0]), &fileEvent))
-	assert.Greater(t, fileEvent.Ts, int64(0))
+	assert.Greater(t, fileEvent.TS, int64(0))
 	assert.Equal(t, []string{"PollCount"}, fileEvent.Metrics)
 	assert.Equal(t, "192.0.2.1", fileEvent.IPAddress)
 
@@ -596,7 +596,7 @@ func TestAuditOnUpdateMetric(t *testing.T) {
 		require.NoError(t, json.Unmarshal(got.body, &urlEvent))
 		assert.Equal(t, []string{"PollCount"}, urlEvent.Metrics)
 		assert.Equal(t, "192.0.2.1", urlEvent.IPAddress)
-		assert.Equal(t, fileEvent.Ts, urlEvent.Ts)
+		assert.Equal(t, fileEvent.TS, urlEvent.TS)
 	case <-time.After(2 * time.Second):
 		t.Fatal("audit url receiver got no request")
 	}
@@ -624,7 +624,7 @@ func TestAuditOnBatch(t *testing.T) {
 
 	var event audit.Event
 	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(string(data))), &event))
-	assert.Greater(t, event.Ts, int64(0))
+	assert.Greater(t, event.TS, int64(0))
 	assert.ElementsMatch(t, []string{"Alloc", "PollCount"}, event.Metrics)
 	assert.Equal(t, "192.0.2.1", event.IPAddress)
 }
