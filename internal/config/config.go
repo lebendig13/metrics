@@ -16,6 +16,8 @@ type ServerConfig struct {
 	Restore         bool   `env:"RESTORE"`
 	DatabaseDSN     string `env:"DATABASE_DSN"`
 	HashKey         string `env:"KEY"`
+	AuditFile       string `env:"AUDIT_FILE"`
+	AuditURL        string `env:"AUDIT_URL"`
 }
 
 type AgentConfigIntervals struct {
@@ -39,6 +41,8 @@ func GetServerConfig() ServerConfig {
 	flag.BoolVar(&result.Restore, "r", false, "restore saved metrics when server starts")
 	flag.StringVar(&result.DatabaseDSN, "d", fmt.Sprintf("host=%s user=%s password=%s dbname=%s sslmode=disable", `localhost`, `metricsuser`, `metricsuser`, `metrics`), "database connection string")
 	flag.StringVar(&result.HashKey, "k", "", "hash key")
+	flag.StringVar(&result.AuditFile, "audit-file", "", "audit file path")
+	flag.StringVar(&result.AuditURL, "audit-url", "", "audit url")
 	flag.Parse()
 
 	if err := env.Parse(&result); err != nil {
